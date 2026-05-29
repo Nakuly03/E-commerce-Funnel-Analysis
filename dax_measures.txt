@@ -1,0 +1,411 @@
+================================================================
+  DAX MEASURES — E-Commerce Funnel Analysis
+  Power BI Desktop  |  Table: ecommerce_events
+  Columns: event_id, user_id, session_id, event_time,
+           event_type, status, error_type, device,
+           traffic_source, amount
+================================================================
+
+HOW TO USE
+----------
+1. Load ecommerce_events CSV into Power BI Desktop.
+2. For CALCULATED COLUMNS: right-click table → New Column.
+3. For MEASURES: right-click table → New Measure.
+4. Create a DateTable (Section 2) before using time intelligence.
+5. Work through sections in order — later measures depend on earlier ones.
+
+================================================================
+SECTION 1 — CALCULATED COLUMNS
+(Create these on the ecommerce_events table first)
+================================================================
+
+-- Is Valid Purchase
+-- Flags rows that are successful purchases with a positive amount
+Is Purchase =
+IF(
+    ecommerce_events[event_type] = "purchase"
+        && ecommerce_events[status] = "success"
+        && ecommerce_events[amount] > 0,
+    1, 0
+)
+
+-- Is Successful Login
+Is Login Success =
+IF(
+    ecommerce_events[event_type] = "login_attempt"
+        && ecommerce_events[status] = "success",
+    1, 0
+)
+
+-- Is Failed Login
+Is Login Failure =
+IF(
+    ecommerce_events[event_type] = "login_attempt"
+        && ecommerce_events[status] = "failed",
+    1, 0
+)
+
+-- Is Interaction
+Is Interaction =
+IF(ecommerce_events[event_type] = "interacted", 1, 0)
+
+-- Event Date (date only — for slicers and time intelligence)
+Event Date =
+DATE(
+    YEAR(ecommerce_events[event_time]),
+    MONTH(ecommerce_events[event_time]),
+    DAY(ecommerce_events[event_time])
+)
+
+-- Hour of Day (for hourly bar charts)
+Hour of Day =
+HOUR(ecommerce_events[event_time])
+
+-- Year-Month (for monthly trend axis — sorts correctly as text)
+Year Month =
+FORMAT(ecommerce_events[event_time], "YYYY-MM")
+
+-- Day of Week
+Day of Week =
+FORMAT(ecommerce_events[event_time], "dddd")
+
+-- Error Label (replaces blank with "No Error" for visuals)
+Error Label =
+IF(
+    ecommerce_events[error_type] = "" || ISBLANK(ecommerce_events[error_type]),
+    "No Error",
+    ecommerce_events[error_type]
+)
+
+
+================================================================
+SECTION 2 — DATE TABLE
+(New Table — required for time intelligence measures)
+================================================================
+
+DateTable =
+ADDCOLUMNS(
+    CALENDAR(
+        MIN(ecommerce_events[Event Date]),
+        MAX(ecommerce_events[Event Date])
+    ),
+    "Year",         YEAR([Date]),
+    "Month Number", MONTH([Date]),
+    "Month Name",   FORMAT([Date], "MMMM"),
+    "Year-Month",   FORMAT([Date], "YYYY-MM"),
+    "Quarter",      "Q" & FORMAT([Date], "Q"),
+    "Day of Week",  FORMAT([Date], "dddd"),
+    "Week Number",  WEEKNUM([Date])
+)
+
+-- After creating: right-click DateTable → Mark as Date Table → Date column
+
+
+================================================================
+SECTION 3 — CORE KPI MEASURES
+================================================================
+
+-- ── REVENUE ──────────────────────────────────────────────────
+
+Total Revenue =
+CALCULATE(
+    SUM(ecommerce_events[amount]),
+    ecommerce_events[Is Purchase] = 1
+)
+
+Total Revenue (£K) =
+DIVIDE([Total Revenue], 1000)
+
+-- ── TRANSACTIONS ─────────────────────────────────────────────
+
+Total Transactions =
+CALCULATE(
+    COUNTROWS(ecommerce_events),
+    ecommerce_events[Is Purchase] = 1
+)
+
+-- ── CUSTOMERS / USERS ────────────────────────────────────────
+
+Total Users =
+DISTINCTCOUNT(ecommerce_events[user_id])
+
+Total Buyers =
+CALCULATE(
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    ecommerce_events[Is Purchase] = 1
+)
+
+Total Non-Buyers =
+[Total Users] - [Total Buyers]
+
+-- ── AOV ──────────────────────────────────────────────────────
+
+Avg Order Value =
+DIVIDE([Total Revenue], [Total Transactions], 0)
+
+-- ── SESSIONS ─────────────────────────────────────────────────
+
+Total Sessions =
+DISTINCTCOUNT(ecommerce_events[session_id])
+
+
+================================================================
+SECTION 4 — FUNNEL STAGE MEASURES
+================================================================
+
+Funnel S1 Interacted =
+CALCULATE(
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    ecommerce_events[event_type] = "interacted"
+)
+
+Funnel S2 Login Attempted =
+CALCULATE(
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    ecommerce_events[event_type] = "login_attempt"
+)
+
+Funnel S3 Login Success =
+CALCULATE(
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    ecommerce_events[Is Login Success] = 1
+)
+
+Funnel S4 Purchased =
+[Total Buyers]
+
+-- Drop-off counts between each stage
+Drop S1 to S2 =
+[Funnel S1 Interacted] - [Funnel S2 Login Attempted]
+
+Drop S2 to S3 =
+[Funnel S2 Login Attempted] - [Funnel S3 Login Success]
+
+Drop S3 to S4 =
+[Funnel S3 Login Success] - [Funnel S4 Purchased]
+
+
+================================================================
+SECTION 5 — CONVERSION RATE MEASURES
+================================================================
+
+CVR Interaction to Login % =
+DIVIDE([Funnel S2 Login Attempted], [Funnel S1 Interacted], 0) * 100
+
+CVR Login Success Rate % =
+DIVIDE([Funnel S3 Login Success], [Funnel S2 Login Attempted], 0) * 100
+
+CVR Login to Purchase % =
+DIVIDE([Funnel S4 Purchased], [Funnel S3 Login Success], 0) * 100
+
+CVR Overall % =
+DIVIDE([Funnel S4 Purchased], [Funnel S1 Interacted], 0) * 100
+
+-- Login failure rate
+Login Failure Rate % =
+DIVIDE(
+    CALCULATE(COUNTROWS(ecommerce_events), ecommerce_events[Is Login Failure] = 1),
+    CALCULATE(COUNTROWS(ecommerce_events), ecommerce_events[event_type] = "login_attempt"),
+    0
+) * 100
+
+
+================================================================
+SECTION 6 — ERROR ANALYSIS MEASURES
+================================================================
+
+Total Login Failures =
+CALCULATE(
+    COUNTROWS(ecommerce_events),
+    ecommerce_events[Is Login Failure] = 1
+)
+
+Total Login Attempts =
+CALCULATE(
+    COUNTROWS(ecommerce_events),
+    ecommerce_events[event_type] = "login_attempt"
+)
+
+-- Failures by error type (use in a table or bar chart with Error Label)
+Failures by Error Type =
+CALCULATE(
+    [Total Login Failures],
+    ALLEXCEPT(ecommerce_events, ecommerce_events[Error Label])
+)
+
+-- Users who failed login but still purchased (recovery rate)
+Recovered Buyers =
+COUNTROWS(
+    FILTER(
+        SUMMARIZE(
+            ecommerce_events,
+            ecommerce_events[user_id],
+            "HadFailure",  CALCULATE(MAX(ecommerce_events[Is Login Failure])),
+            "DidPurchase", CALCULATE(MAX(ecommerce_events[Is Purchase]))
+        ),
+        [HadFailure] = 1 && [DidPurchase] = 1
+    )
+)
+
+Login Recovery Rate % =
+DIVIDE(
+    [Recovered Buyers],
+    CALCULATE(
+        DISTINCTCOUNT(ecommerce_events[user_id]),
+        ecommerce_events[Is Login Failure] = 1
+    ),
+    0
+) * 100
+
+
+================================================================
+SECTION 7 — TIME INTELLIGENCE MEASURES
+(Requires DateTable created in Section 2)
+================================================================
+
+-- Month-over-Month revenue growth
+MoM Revenue Growth % =
+VAR CurrentRev = [Total Revenue]
+VAR PrevRev = CALCULATE([Total Revenue], DATEADD(DateTable[Date], -1, MONTH))
+RETURN
+DIVIDE(CurrentRev - PrevRev, PrevRev, 0) * 100
+
+-- Revenue same period last year
+Revenue SPLY =
+CALCULATE([Total Revenue], SAMEPERIODLASTYEAR(DateTable[Date]))
+
+-- YTD Revenue
+Revenue YTD =
+CALCULATE([Total Revenue], DATESYTD(DateTable[Date]))
+
+-- Previous month revenue (for KPI comparison)
+Revenue Prior Month =
+CALCULATE([Total Revenue], DATEADD(DateTable[Date], -1, MONTH))
+
+-- Revenue variance vs prior month
+Revenue vs Prior Month =
+[Total Revenue] - [Revenue Prior Month]
+
+
+================================================================
+SECTION 8 — SEGMENTATION MEASURES
+================================================================
+
+-- Revenue from mobile users
+Mobile Revenue =
+CALCULATE([Total Revenue], ecommerce_events[device] = "mobile")
+
+-- Revenue from desktop users
+Desktop Revenue =
+CALCULATE([Total Revenue], ecommerce_events[device] = "desktop")
+
+-- CVR by device (use as measure in a matrix with device as rows)
+CVR by Device % =
+DIVIDE(
+    CALCULATE(DISTINCTCOUNT(ecommerce_events[user_id]),
+              ecommerce_events[Is Purchase] = 1),
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    0
+) * 100
+
+-- Revenue by traffic source (use with traffic_source as slicer/axis)
+Revenue by Source =
+CALCULATE(
+    [Total Revenue],
+    ALLEXCEPT(ecommerce_events, ecommerce_events[traffic_source])
+)
+
+-- CVR by source
+CVR by Source % =
+DIVIDE(
+    CALCULATE(DISTINCTCOUNT(ecommerce_events[user_id]),
+              ecommerce_events[Is Purchase] = 1),
+    DISTINCTCOUNT(ecommerce_events[user_id]),
+    0
+) * 100
+
+-- Revenue share by source (% of total)
+Source Revenue Share % =
+DIVIDE(
+    [Total Revenue],
+    CALCULATE([Total Revenue], ALL(ecommerce_events[traffic_source])),
+    0
+) * 100
+
+
+================================================================
+SECTION 9 — KPI CARD DISPLAY MEASURES
+(Formatted strings for KPI card visuals)
+================================================================
+
+Revenue Display =
+VAR Rev = [Total Revenue]
+RETURN
+IF(
+    Rev >= 1000000,
+    FORMAT(Rev / 1000000, "£0.00") & "M",
+    IF(Rev >= 1000,
+        FORMAT(Rev / 1000, "£0.0") & "K",
+        FORMAT(Rev, "£0")
+    )
+)
+
+AOV Display =
+FORMAT([Avg Order Value], "£#,##0.00")
+
+Overall CVR Display =
+FORMAT([CVR Overall %] / 100, "0.0%")
+
+Login Failure Display =
+FORMAT([Login Failure Rate %] / 100, "0.0%")
+
+MoM Growth Display =
+VAR G = [MoM Revenue Growth %]
+RETURN
+IF(ISBLANK(G), "–",
+    IF(G >= 0, "▲ " & FORMAT(G / 100, "0.0%"),
+               "▼ " & FORMAT(ABS(G) / 100, "0.0%"))
+)
+
+Buyers vs Non-Buyers Label =
+FORMAT([Total Buyers], "#,##0") & " buyers / "
+    & FORMAT([Total Non-Buyers], "#,##0") & " non-buyers"
+
+
+================================================================
+SECTION 10 — SUGGESTED VISUALS & MEASURE MAPPING
+================================================================
+
+Page 1 — Funnel Overview
+  KPI Cards  : Revenue Display | AOV Display | Overall CVR Display | Total Users
+  Funnel     : Funnel S1→S2→S3→S4 (use Funnel visual or stacked bar)
+  Line Chart : Year Month (X) | Total Revenue + Total Transactions (Y)
+  Donut      : traffic_source | Total Revenue
+
+Page 2 — Error & Drop-off Analysis
+  KPI Cards  : Total Login Failures | Login Failure Display | Recovered Buyers | Login Recovery Rate %
+  Bar Chart  : Error Label (X) | Total Login Failures (Y) — split by device
+  Matrix     : device (rows) × traffic_source (cols) | Login Failure Rate %
+  Line Chart : Hour of Day (X) | Login Failure Rate % (Y)
+
+Page 3 — Revenue Deep Dive
+  KPI Cards  : Revenue Display | AOV Display | Total Buyers | MoM Growth Display
+  Bar Chart  : traffic_source | Total Revenue + CVR by Source %
+  Clustered  : device | Mobile Revenue vs Desktop Revenue
+  Histogram  : AOV buckets (create using calculated column, map to count)
+  Line Chart : Year Month | Revenue YTD + Revenue SPLY
+
+Page 4 — User Behaviour
+  Matrix     : Day of Week (rows) × Hour of Day (cols) | Total Buyers (heat colour)
+  Bar Chart  : journey_path | users (import from SQL query 05 as separate table)
+  Scatter    : user_id | total_spend vs frequency (from segmentation query)
+
+Slicers (add to all pages):
+  - Event Date range picker
+  - device (mobile / desktop)
+  - traffic_source
+  - Year Month
+
+================================================================
+END OF FILE
+================================================================
